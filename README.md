@@ -1,6 +1,6 @@
 # Alarma de Recordatorios
 
-Utilidad de escritorio minimalista y persistente para Windows 11 desarrollada en Python con CustomTkinter y llamadas directas a la API Win32 (`ctypes`). Opera como una ventana flotante compacta, semitransparente y siempre visible (`topmost`), diseñada para gestionar recordatorios con bajo impacto visual y soporte nativo de *click-through* (transparencia a eventos del ratón).
+Utilidad de escritorio minimalista y persistente para Windows 11 desarrollada en Python con CustomTkinter y llamadas directas a la API Win32 (`ctypes`). Opera como una ventana flotante compacta, semitransparente y siempre visible (`topmost`), diseñada para gestionar recordatorios con bajo impacto visual, icono en la bandeja del sistema y soporte nativo de *click-through* (transparencia a eventos del ratón).
 
 ---
 
@@ -8,10 +8,10 @@ Utilidad de escritorio minimalista y persistente para Windows 11 desarrollada en
 
 El programa utiliza dos ventanas sin bordes (`overrideredirect`) acopladas en coordenadas de pantalla:
 
-1. **Barra superior (`ReminderApp`)**: mantiene 32 px de altura fija, el interruptor `CLIC`, los controles principales (`+`, `−`, `≡`, `×`) y el arrastre de posición.
+1. **Barra superior (`ReminderApp`)**: mantiene 32 px de altura fija, el indicador visual `CLIC`, los controles principales (`+`, `−`, `≡`, `×`) y el arrastre de posición.
 2. **Cuerpo de alarmas (`body`)**: contiene las tarjetas de alerta activa, la lista desplazable de recordatorios y la barra de estado inferior.
 
-Esta separación permite activar `WS_EX_TRANSPARENT` únicamente sobre el cuerpo mediante el switch `CLIC`, evitando que el usuario pierda acceso al control para desbloquear la interfaz. Para bloquear también la barra superior se utiliza un atajo global de teclado registrado en un hilo secundario (`RegisterHotKey`).
+El control de interactividad (*click-through* mediante `WS_EX_TRANSPARENT`) se alterna exclusivamente mediante el atajo global de teclado (`RegisterHotKey`) o desde el icono en la bandeja del sistema (*system tray*), manteniendo el switch `CLIC` de la barra superior como indicador visual de estado ON/OFF.
 
 ### Hilos de ejecución
 
@@ -20,6 +20,7 @@ Esta separación permite activar `WS_EX_TRANSPARENT` únicamente sobre el cuerpo
 | Principal (Tkinter) | Renderizado de interfaz, verificación de vencimientos cada 500 ms y escritura de datos. |
 | `_hotkey_worker` | Escucha mensajes `WM_HOTKEY` para alternar el modo fantasma total desde cualquier aplicación. |
 | `_sound_worker` | Reproduce tonos `winsound.Beep` o archivos `.wav` de forma asíncrona sin bloquear la interfaz. |
+| `tray_icon` (`pystray`) | Mantiene el icono y el menú contextual en el área de notificación (flecha desplegable) de Windows 11. |
 
 ### Instancia única
 
@@ -31,7 +32,7 @@ Al iniciar, el proceso crea un Mutex local (`Local\AlarmaRecordatorios_SingleIns
 
 * **Sistema operativo**: Windows 10 / Windows 11 (algunas funciones dependen de Win32: *click-through*, *hotkey* global, audio `winsound` y registro de inicio automático).
 * **Python**: 3.10 o superior (si se ejecuta desde código fuente).
-* **Dependencia externa**: `customtkinter`.
+* **Dependencias externas**: `customtkinter`, `pystray`, `pillow`.
 
 ---
 
@@ -39,10 +40,10 @@ Al iniciar, el proceso crea un Mutex local (`Local\AlarmaRecordatorios_SingleIns
 
 ### Desde código fuente
 
-1. Abrir PowerShell en la carpeta del proyecto e instalar la dependencia:
+1. Abrir PowerShell en la carpeta del proyecto e instalar las dependencias:
 
 ```powershell
-python -m pip install --upgrade customtkinter
+python -m pip install --upgrade customtkinter pystray pillow
 ```
 
 2. Ejecutar sin consola de fondo:
@@ -68,12 +69,12 @@ python -m pip install --upgrade pyinstaller
 2. Compilar un ejecutable único sin ventana de consola:
 
 ```powershell
-python -m PyInstaller --noconfirm --clean --onefile --noconsole --name AlarmaRecordatorios --collect-all customtkinter main.py
+python -m PyInstaller --noconfirm --clean --onefile --noconsole --name AlarmaRecordatorios --collect-all customtkinter --collect-all pystray main.py
 ```
 
-* `--collect-all customtkinter` incluye los temas y recursos JSON requeridos por la librería en tiempo de ejecución.
+* `--collect-all customtkinter` y `--collect-all pystray` incluyen los temas, recursos JSON y adaptadores de bandeja requeridos en tiempo de ejecución.
 * Si se requiere un arranque más rápido o reducir falsos positivos de antivirus, sustituir `--onefile` por `--onedir` y conservar la carpeta completa generada en `dist\AlarmaRecordatorios\`.
-* Opcional: añadir `--icon=icono.ico` para incrustar un icono personalizado.
+* Opcional: añadir `--icon=icono.ico` para incrustar un icono personalizado en el ejecutable.
 
 3. Mover `dist\AlarmaRecordatorios.exe` a una ubicación definitiva (por ejemplo, `C:\Apps\AlarmaRecordatorios\`). Si ya existen alarmas guardadas desde `main.py`, copiar también `alarmas_data.json` junto al ejecutable.
 
@@ -86,16 +87,24 @@ python -m PyInstaller --noconfirm --clean --onefile --noconsole --name AlarmaRec
 | Control | Función |
 | :--- | :--- |
 | Arrastre con clic izquierdo | Mueve la ventana y guarda las coordenadas `x`, `y` en `alarmas_data.json`. |
-| Switch `CLIC` | **ON**: cuerpo interactuable (`CLIC ACTIVO`). **OFF**: cuerpo transparente al ratón (`BLOQ CLIC`) y opacidad reducida; la barra superior sigue activa. |
+| Switch `CLIC` (solo visual) | Indicador de estado no interactuable. **ON**: ventana interactuable (`CLIC ACTIVO`). **OFF**: ventana transparente al ratón (`GHOST TOTAL` / `BLOQ CLIC`) y opacidad reducida. Se conmuta mediante el atajo global o el icono de bandeja. |
 | `+` | Abre el formulario `NUEVA ALARMA`. |
 | `−` / `▼` | Colapsa o expande el cuerpo de alarmas. Se expande automáticamente al dispararse una alerta. |
 | `≡` | Abre el panel `CONFIGURACION`. |
-| `×` | Guarda la posición, detiene el audio y cierra la aplicación. |
+| `×` | Guarda la posición, detiene el audio, retira el icono de la bandeja y cierra la aplicación. |
+
+### Icono en la bandeja del sistema (flecha desplegable de Windows 11)
+
+El proceso permanece accesible desde el área de notificación mediante un icono circular azul generado en memoria. Su menú contextual permite:
+
+* **Bloq/Desbloq clic (Ctrl+Alt+L)** *(acción por defecto)*: alterna el modo fantasma total.
+* **Mostrar / Colapsar**: expande o repliega el cuerpo de alarmas.
+* **Salir**: ejecuta el cierre limpio de la aplicación.
 
 ### Atajo global (Modo fantasma total)
 
 * **`Ctrl + Alt + L`** (alternativa automática **`Ctrl + Alt + F8`** si la primera combinación está ocupada por otro programa).
-* Activa `WS_EX_TRANSPARENT` tanto en la barra como en el cuerpo (`GHOST TOTAL`). Pulsar la combinación nuevamente restaura la interactividad.
+* Activa `WS_EX_TRANSPARENT` tanto en la barra como en el cuerpo (`GHOST TOTAL`) y cambia el indicador visual `CLIC` a **OFF**. Pulsar la combinación nuevamente restaura la interactividad y vuelve el indicador a **ON**.
 * Si una alarma vence mientras el modo fantasma está activo, el sistema desbloquea ambos componentes automáticamente, eleva la opacidad al 96% y hace parpadear el borde hasta que el usuario responda.
 
 ### Creación y edición de alarmas
@@ -205,5 +214,5 @@ Si la fecha/hora objetivo (`target_iso`) de una alarma `ACTIVA` vence mientras e
 
 * **`JSON: ERR` en la barra de estado**: el archivo `alarmas_data.json` tiene sintaxis inválida o la carpeta no tiene permisos de escritura. Revisar el JSON o mover la aplicación a una carpeta con permisos de usuario.
 * **`ERR: WAV NO PCM`**: `winsound.PlaySound` solo admite archivos `.wav` sin compresión (PCM). Convertir el audio a WAV PCM (16-bit, 44.1 kHz) y volver a cargarlo.
-* **`SIN HOTKEY` en la barra de estado**: tanto `Ctrl + Alt + L` como `Ctrl + Alt + F8` están ocupados por otros procesos del sistema. El switch `CLIC` de la barra superior continúa operativo.
-* **La ventana no responde a clics**: verificar si está activo `GHOST TOTAL` y desbloquear con `Ctrl + Alt + L` (o `Ctrl + Alt + F8`).
+* **`SIN HOTKEY` en la barra de estado**: tanto `Ctrl + Alt + L` como `Ctrl + Alt + F8` están ocupados por otros procesos del sistema. El bloqueo y desbloqueo de clic continúa disponible desde el icono de la bandeja del sistema.
+* **La ventana no responde a clics**: verificar si está activo `GHOST TOTAL` y desbloquear con `Ctrl + Alt + L` (o `Ctrl + Alt + F8`) o mediante el menú del icono en la bandeja del sistema.
