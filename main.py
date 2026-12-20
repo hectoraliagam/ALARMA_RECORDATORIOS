@@ -30,13 +30,6 @@ if IS_WIN:
 
     winreg = _winreg
     winsound = _winsound
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
 
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
@@ -298,19 +291,24 @@ def get_win_hwnd(window: tk.Misc) -> int:
 
 
 def apply_win32_exstyle(window: tk.Tk | tk.Toplevel, click_through: bool, alpha: float) -> None:
+    clamped = max(0.18, min(1.0, alpha))
+    if IS_WIN:
+        try:
+            window.attributes("-toolwindow", True)
+        except tk.TclError:
+            pass
+    window.attributes("-alpha", clamped)
     if IS_WIN and USER32 is not None:
-        window.update_idletasks()
         hwnd = get_win_hwnd(window)
         if hwnd:
-            style = USER32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            style |= WS_EX_LAYERED | WS_EX_TOOLWINDOW
+            style = int(USER32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+            new_style = style | WS_EX_LAYERED
             if click_through:
-                style |= WS_EX_TRANSPARENT
+                new_style |= WS_EX_TRANSPARENT
             else:
-                style &= ~WS_EX_TRANSPARENT
-            USER32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
-            USER32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FLAGS)
-    window.attributes("-alpha", max(0.18, min(1.0, alpha)))
+                new_style &= ~WS_EX_TRANSPARENT
+            if new_style != style:
+                USER32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
 
 
 def format_countdown(seconds: float) -> str:
@@ -1456,20 +1454,16 @@ class ReminderApp(ctk.CTk):
         self._build_body()
 
         self.geometry(f"{WIDGET_W}x{BAR_H}")
-        self.update_idletasks()
-        self.body.update_idletasks()
-
         self._render_body(force=True)
-        self._init_position()
-
         self.deiconify()
         if not bool(self.store.config["collapsed"]):
             self.body.deiconify()
         else:
             self.body.withdraw()
-
+        self.update()
+        self._init_position()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.after(60, self._post_init_styles)
+        self._post_init_styles()
 
         if IS_WIN:
             threading.Thread(target=self._hotkey_worker, daemon=True).start()
@@ -1671,16 +1665,27 @@ class ReminderApp(ctk.CTk):
     def _post_init_styles(self) -> None:
         self.apply_lock_and_alpha(save=False)
         self._reposition_children()
+        self.update_idletasks()
+        self.lift()
+        if not bool(self.store.config["collapsed"]):
+            self.body.lift()
 
     def _init_position(self) -> None:
-        cfg_x = self.store.config.get("x")
-        cfg_y = self.store.config.get("y")
+        self.update_idletasks()
         sw = self.winfo_screenwidth()
         sh = self.winfo_screenheight()
+        bw = max(int(self.winfo_width()), WIDGET_W)
+        bh = max(int(self.winfo_height()), BAR_H)
+        body_h = 0 if bool(self.store.config["collapsed"]) else max(int(self.body.winfo_height()), 80)
+        cfg_x = self.store.config.get("x")
+        cfg_y = self.store.config.get("y")
         if isinstance(cfg_x, int) and isinstance(cfg_y, int):
-            x = max(4, min(cfg_x, sw - 90))
-            y = max(4, min(cfg_y, sh - 60))
+            x = max(4, min(cfg_x, sw - bw - 4))
+            y = max(4, min(cfg_y, sh - bh - body_h - 4))
             self.geometry(f"+{x}+{y}")
+            self.store.config["x"] = x
+            self.store.config["y"] = y
+            self.store.save()
             self._reposition_children()
         else:
             preset = str(self.store.config.get("position_preset", "INF-DER"))
@@ -1695,12 +1700,11 @@ class ReminderApp(ctk.CTk):
     def apply_position_preset(self, preset: str) -> None:
         self.store.config["position_preset"] = preset
         self.update_idletasks()
-        self.body.update_idletasks()
         sw = self.winfo_screenwidth()
         sh = self.winfo_screenheight()
-        bw = max(self.winfo_width(), WIDGET_W)
-        bh = max(self.winfo_height(), BAR_H)
-        body_h = 0 if bool(self.store.config["collapsed"]) else max(self.body.winfo_height(), 80)
+        bw = max(int(self.winfo_width()), WIDGET_W)
+        bh = max(int(self.winfo_height()), BAR_H)
+        body_h = 0 if bool(self.store.config["collapsed"]) else max(int(self.body.winfo_height()), 80)
         margin_x = 18
         margin_top = 18
         margin_bot = 56
@@ -1712,8 +1716,8 @@ class ReminderApp(ctk.CTk):
             x, y = margin_x, sh - bh - body_h - margin_bot
         else:
             x, y = sw - bw - margin_x, sh - bh - body_h - margin_bot
-        x = max(4, x)
-        y = max(4, y)
+        x = max(4, min(x, sw - bw - 4))
+        y = max(4, min(y, sh - bh - body_h - 4))
         self.geometry(f"+{x}+{y}")
         self.store.config["x"] = x
         self.store.config["y"] = y
@@ -1747,7 +1751,7 @@ class ReminderApp(ctk.CTk):
         self.update_idletasks()
         x = int(self.winfo_x())
         y = int(self.winfo_y())
-        h = int(self.winfo_height())
+        h = max(int(self.winfo_height()), BAR_H)
         self.body.geometry(f"+{x}+{y + h + 2}")
         if self.add_win is not None and self.add_win.winfo_exists():
             self.add_win.position_near_app()
