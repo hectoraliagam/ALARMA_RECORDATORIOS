@@ -16,6 +16,8 @@ import uuid
 import wave
 
 import customtkinter as ctk
+import pystray
+from PIL import Image, ImageDraw
 
 IS_WIN = sys.platform == "win32"
 
@@ -150,6 +152,13 @@ def get_app_dir() -> str:
 
 DATA_PATH = os.path.join(get_app_dir(), "alarmas_data.json")
 
+def build_tray_icon() -> Image.Image:
+    size = 64
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((4, 4, size - 4, size - 4), fill="#0F1E34", outline="#38BDF8", width=4)
+    draw.ellipse((20, 20, size - 20, size - 20), fill="#38BDF8")
+    return img
 
 def get_wav_duration(path: str) -> Optional[float]:
     if not path or not os.path.isfile(path):
@@ -1419,6 +1428,7 @@ class ReminderApp(ctk.CTk):
         self.show_history = False
         self.pulse_state = False
         self.picking_file = False
+        self.tray_icon: Optional[Any] = None
         self.last_topmost_raise = 0.0
         self.hotkey_label = "NO DISPONIBLE"
 
@@ -1468,6 +1478,7 @@ class ReminderApp(ctk.CTk):
         if IS_WIN:
             threading.Thread(target=self._hotkey_worker, daemon=True).start()
             threading.Thread(target=self._sound_worker, daemon=True).start()
+            self._start_tray_icon()
 
         self._tick()
 
@@ -1599,6 +1610,7 @@ class ReminderApp(ctk.CTk):
             variable=self.click_var,
             onvalue="ON",
             offvalue="OFF",
+            state="disabled",
             width=66,
             height=18,
             switch_width=30,
@@ -1609,7 +1621,6 @@ class ReminderApp(ctk.CTk):
             button_hover_color=TEXT_CYAN,
             text_color=TEXT_DIM,
             font=(FONT_MONO, 9, "bold"),
-            command=self._on_click_switch,
         )
         self.click_switch.pack(side="right", padx=(2, 6))
 
@@ -1629,10 +1640,9 @@ class ReminderApp(ctk.CTk):
         )
         self.body_frame.pack(fill="both", expand=True)
 
-        self.alert_holder = ctk.CTkFrame(self.body_frame, fg_color="transparent")
-        self.alert_holder.pack(fill="x", padx=5, pady=(5, 0))
+        self.alert_holder = ctk.CTkFrame(self.body_frame, fg_color="transparent", height=0)
 
-        self.list_holder = ctk.CTkFrame(self.body_frame, fg_color="transparent")
+        self.list_holder = ctk.CTkFrame(self.body_frame, fg_color="transparent", height=0)
         self.list_holder.pack(fill="both", expand=True, padx=4, pady=(4, 2))
 
         self.status_bar = ctk.CTkFrame(
@@ -1757,11 +1767,6 @@ class ReminderApp(ctk.CTk):
             self.add_win.position_near_app()
         if self.cfg_win is not None and self.cfg_win.winfo_exists():
             self.cfg_win.position_near_app()
-
-    def _on_click_switch(self) -> None:
-        self.full_ghost = False
-        self.store.config["body_locked"] = self.click_var.get() == "OFF"
-        self.apply_lock_and_alpha(save=True)
 
     def toggle_full_ghost(self) -> None:
         if self.full_ghost:
@@ -2052,6 +2057,8 @@ class ReminderApp(ctk.CTk):
         ringing = [a for a in active_all if a.get("estado") == "SONANDO"]
         alert_h = 0
         if ringing and not self.show_history:
+            if not self.alert_holder.winfo_manager():
+                self.alert_holder.pack(fill="x", padx=5, pady=(5, 0), before=self.list_holder)
             lead = ringing[0]
             extra = len(ringing) - 1
             extra_txt = f" (+{extra})" if extra > 0 else ""
@@ -2123,7 +2130,9 @@ class ReminderApp(ctk.CTk):
                 font=(FONT_MONO, 10, "bold"),
                 command=lambda i=aid: self.snooze_alarm(i, 15),
             ).grid(row=0, column=2, sticky="ew", padx=2)
-            alert_h = 78
+            alert_h = 82
+        else:
+            self.alert_holder.pack_forget()
 
         if self.show_history:
             items = self._sorted_completed()
@@ -2323,6 +2332,11 @@ class ReminderApp(ctk.CTk):
                 cmd = self.cmd_queue.get_nowait()
                 if cmd == "toggle_ghost":
                     self.toggle_full_ghost()
+                elif cmd == "toggle_collapse":
+                    self.toggle_collapse()
+                elif cmd == "quit_app":
+                    self.on_close()
+                    return
                 elif cmd.startswith("hotkey:"):
                     self.hotkey_label = cmd.split(":", 1)[1]
                     self.apply_lock_and_alpha(save=False)
@@ -2481,9 +2495,40 @@ class ReminderApp(ctk.CTk):
                     was_insist = False
                 self.stop_event.wait(0.2)
 
+    def _start_tray_icon(self) -> None:
+        menu = pystray.Menu(
+            pystray.MenuItem(
+                "Bloq/Desbloq clic (Ctrl+Alt+L)",
+                lambda _icon, _item: self.cmd_queue.put("toggle_ghost"),
+                default=True,
+            ),
+            pystray.MenuItem(
+                "Mostrar / Colapsar",
+                lambda _icon, _item: self.cmd_queue.put("toggle_collapse"),
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "Salir",
+                lambda _icon, _item: self.cmd_queue.put("quit_app"),
+            ),
+        )
+        icon = pystray.Icon(
+            "AlarmaRecordatorios",
+            build_tray_icon(),
+            "Alarma de Recordatorios",
+            menu,
+        )
+        self.tray_icon = icon
+        threading.Thread(target=icon.run, daemon=True).start()
+
     def on_close(self) -> None:
         self.stop_event.set()
         self.stop_audio()
+        if self.tray_icon is not None:
+            try:
+                self.tray_icon.stop()
+            except Exception:
+                pass
         self.store.config["x"] = int(self.winfo_x())
         self.store.config["y"] = int(self.winfo_y())
         self.store.save()
